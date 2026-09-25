@@ -125,17 +125,13 @@ class PagerScreen implements Component {
 		if (this.#disposed) return;
 		const liveChanged = this.#syncLive();
 		const fresh = transcriptMessages(this.#ctx);
-		if (fresh.length > this.#entries.length) {
-			const appended = initial ? fresh : fresh.slice(this.#entries.length);
-			this.#entries = fresh;
-			if (initial) this.#builder.rebuild(appended);
-			else this.#builder.append(appended);
-		} else if (fresh.length < this.#entries.length) {
-			// Branch switched or history rewritten under us — full rebuild.
+		const samePrefix = this.#entries.every((entry, index) => fresh[index]?.id === entry.id);
+		if (initial || !samePrefix) {
 			this.#entries = fresh;
 			this.#builder.rebuild(fresh);
-		} else if (initial) {
-			this.#builder.rebuild(fresh);
+		} else if (fresh.length > this.#entries.length) {
+			this.#builder.append(fresh.slice(this.#entries.length));
+			this.#entries = fresh;
 		} else if (!liveChanged) {
 			return;
 		}
@@ -160,6 +156,7 @@ class PagerScreen implements Component {
 			this.#liveThinking = undefined;
 			this.#liveMarkdown = undefined;
 			this.#liveTools = [];
+			this.#liveHasText = false;
 			this.#liveSig = "";
 			return true;
 		}
@@ -183,10 +180,10 @@ class PagerScreen implements Component {
 			this.#liveSig = "";
 			changed = true; // header gains the streaming badge even before content arrives
 		}
-		const signature = `${thinking.length}|${text.length}|${tools.join(",")}`;
+		const signature = JSON.stringify([thinking, text, tools]);
 		if (signature === this.#liveSig) return changed;
 		this.#liveSig = signature;
-		if (thinking) this.#liveThinking!.setText(theme.fg("dim", thinking));
+		this.#liveThinking!.setText(thinking ? theme.fg("dim", thinking) : "");
 		if (text) {
 			this.#liveMarkdown!.setText(text);
 			this.#liveHasText = true;
@@ -214,6 +211,11 @@ class PagerScreen implements Component {
 		if (matchesKey(data, "ctrl+o")) {
 			this.#expanded = !this.#expanded;
 			this.#builder.setExpanded(this.#expanded);
+			this.#tui.requestRender();
+			return;
+		}
+		if (matchesKey(data, "ctrl+up") || matchesKey(data, "ctrl+down")) {
+			this.#browser.handleScrollKey(matchesKey(data, "ctrl+up") ? "\x1b[5~" : "\x1b[6~");
 			this.#tui.requestRender();
 			return;
 		}
@@ -274,6 +276,8 @@ export default function (pi: ExtensionAPI) {
 	let viewerOpen = false;
 	let closeViewer: (() => void) | undefined;
 	let unsubInput: (() => void) | undefined;
+	let sessionEpoch = 0;
+	let viewerId = 0;
 	// In-flight assistant message captured from streaming events; the session
 	// branch only gains it once the message completes, so the viewer renders
 	// this snapshot as a live tail while the agent is generating.
@@ -354,10 +358,15 @@ export default function (pi: ExtensionAPI) {
 		if (viewerOpen || !ctx || !ctx.hasUI) return;
 		viewerOpen = true; // set synchronously so a key repeat cannot double-open
 		const activeCtx = ctx;
+		const activeEpoch = sessionEpoch;
+		const activeViewerId = ++viewerId;
 		void syncTheme()
 			.catch(() => undefined)
 			.then(() => {
-				if (!ctx) return;
+				if (activeEpoch !== sessionEpoch || activeCtx !== ctx) {
+					if (activeViewerId === viewerId) viewerOpen = false;
+					return;
+				}
 				const promise = activeCtx.ui.custom(
 					(instance, _theme, _keybindings, done) => {
 						tui = instance;
@@ -381,19 +390,27 @@ export default function (pi: ExtensionAPI) {
 						},
 					},
 				);
-				void promise
-					.catch((error: unknown) => {
-						try {
-							const message = error instanceof Error ? error.message : String(error);
-							ctx?.ui.notify(`transcript-pager: ${message}`, "error");
-						} catch {
-							// Non-UI mode — nothing to notify into.
-						}
-					})
-					.finally(() => {
-						viewerOpen = false;
-						closeViewer = undefined;
-					});
+					void promise
+						.catch((error: unknown) => {
+							try {
+								const message = error instanceof Error ? error.message : String(error);
+								ctx?.ui.notify(`transcript-pager: ${message}`, "error");
+							} catch {
+								// Non-UI mode — nothing to notify into.
+							}
+						})
+						.finally(() => {
+							if (activeViewerId !== viewerId) return;
+							viewerOpen = false;
+							closeViewer = undefined;
+						});
+			})
+			.catch((error: unknown) => {
+				if (activeViewerId !== viewerId) return;
+				viewerOpen = false;
+				closeViewer = undefined;
+				const message = error instanceof Error ? error.message : String(error);
+				activeCtx.ui.notify(`transcript-pager: ${message}`, "error");
 			});
 	}
 
@@ -411,7 +428,7 @@ export default function (pi: ExtensionAPI) {
 			return undefined;
 		}
 		// With editor content, autocomplete / slash list / editor scrolling own these keys.
-		if (editorText.trim() !== "") return undefined;
+		if (editorText !== "") return undefined;
 		openViewer();
 		return { consume: true };
 	}
@@ -439,6 +456,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, sessionCtx) => {
+		sessionEpoch++;
 		ctx = sessionCtx;
 		liveAssistant = undefined;
 		syncTheme();
@@ -452,6 +470,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_switch", (_event, sessionCtx) => {
+		sessionEpoch++;
+		closeViewer?.();
+		closeViewer = undefined;
+		viewerOpen = false;
 		// Host cleared our input listener during the switch; rebind to the new
 		// session and close a viewer left open across it.
 		ctx = sessionCtx;
@@ -463,11 +485,15 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			unsubInput = undefined;
 		}
-		closeViewer?.();
 	});
 
 	pi.on("session_shutdown", () => {
+		sessionEpoch++;
+		ctx = undefined;
+		liveAssistant = undefined;
 		closeViewer?.();
+		closeViewer = undefined;
+		viewerOpen = false;
 		unsubInput?.();
 		unsubInput = undefined;
 	});

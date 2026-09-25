@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "PageUp/PageDown transcript paging for omp's inline TUI, with live streaming view",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidxifeng/omp-pageup.git"
+  },
   "omp": {
     "extensions": [
       "./transcript-pager.ts"

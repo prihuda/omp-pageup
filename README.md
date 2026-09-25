@@ -38,6 +38,8 @@ omp plugin install omp-pageup@omp-pageup
 
 Updates: `omp plugin upgrade` (or `/marketplace upgrade`).
 
+Restart omp after installing or upgrading so it loads the extension module.
+
 ### Manual
 
 Copy `transcript-pager.ts` into `~/.omp/agent/extensions/` and restart omp. No dependencies to install — all imports resolve against the running omp host.
@@ -50,7 +52,7 @@ Copy `transcript-pager.ts` into `~/.omp/agent/extensions/` and restart omp. No d
 ## Notes
 
 - The paging keys are only claimed when the editor is empty and no dialog / menu / overlay is open, so autocomplete, select lists, and dialogs keep their own `PageUp`/`PageDown` semantics.
-- In terminals whose native scrollback eats PgUp/PgDn (iTerm2, Terminal.app), use `Ctrl+↑` / `Ctrl+↓` instead — those are always delivered to the app.
+- In terminals whose native scrollback eats PgUp/PgDn (iTerm2, Terminal.app), try `Ctrl+↑` / `Ctrl+↓` instead.
 - Nothing is written to the transcript while browsing; closing restores focus to the editor exactly as you left it.
 
 ## License
