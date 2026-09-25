@@ -1,0 +1,21 @@
+{
+  "name": "omp-pageup",
+  "owner": {
+    "name": "David Feng",
+    "email": "davidxifeng@gmail.com"
+  },
+  "metadata": {
+    "description": "omp TUI enhancement plugins"
+  },
+  "plugins": [
+    {
+      "name": "omp-pageup",
+      "source": "./",
+      "version": "1.0.0",
+      "description": "PageUp/PageDown transcript paging for omp's inline TUI, with live streaming view",
+      "keywords": ["tui", "transcript", "paging", "streaming"],
+      "repository": "https://github.com/davidxifeng/omp-pageup",
+      "license": "MIT"
+    }
+  ]
+}

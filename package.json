@@ -1,0 +1,19 @@
+{
+  "name": "omp-pageup",
+  "version": "1.0.0",
+  "description": "PageUp/PageDown transcript paging for omp's inline TUI, with live streaming view",
+  "type": "module",
+  "omp": {
+    "extensions": [
+      "./transcript-pager.ts"
+    ]
+  },
+  "keywords": [
+    "omp",
+    "tui",
+    "transcript",
+    "paging",
+    "streaming"
+  ],
+  "license": "MIT"
+}
