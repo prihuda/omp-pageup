@@ -8,12 +8,12 @@ omp's inline TUI prints the transcript to the terminal's native scrollback, so o
 
 | Where | Key | Action |
 |---|---|---|
-| Empty editor | `PgUp` / `PgDn` | Open the transcript browser |
-| Empty editor | `Ctrl+↑` / `Ctrl+↓` | Same (for terminals that consume PgUp/PgDn, e.g. iTerm2 / Terminal.app) |
+| Empty composer | `PgUp` / `PgDn` | Open the transcript browser |
+| Empty composer | `Ctrl+↑` / `Ctrl+↓` | Same (for terminals that consume PgUp/PgDn, e.g. iTerm2 / Terminal.app) |
 | In browser | `PgUp` / `PgDn`, `Ctrl+↑/↓` | Page up / down |
 | In browser | `↑` / `↓`, `Shift+↑/↓` | Scroll 1 / 5 lines |
 | In browser | `g` / `G` | Jump to top / bottom (bottom follows new output) |
-| In browser | `ctrl+o` | Expand / collapse tool output |
+| In browser | `ctrl+o` | Toggle tool-call arguments |
 | In browser | mouse wheel | Scroll |
 | In browser | `Esc` / `ctrl+c` | Close and return to the editor |
 | Anywhere | `/transcript` | Open the browser via slash command |
@@ -22,36 +22,38 @@ While the browser is open the agent keeps working: the in-flight assistant messa
 
 ## Install
 
-### From this marketplace (inside omp)
+This fork targets omp 19.2's reactive extension API. The upstream 1.0
+extension imports legacy `@oh-my-pi/pi-tui/components/*` and `chat/*` modules
+that omp 19.2 no longer bundles, so it fails at load time on 19.2.x.
+
+### Local link (maintained fork)
+
+Put this checkout at `~/omp-pageup` (clone or copy), then:
 
 ```
-/marketplace add davidxifeng/omp-pageup
-/marketplace install omp-pageup@omp-pageup
+omp plugin link ~/omp-pageup
 ```
 
-### Non-interactive CLI
-
-```
-omp plugin marketplace add davidxifeng/omp-pageup
-omp plugin install omp-pageup@omp-pageup
-```
-
-Updates: `omp plugin upgrade` (or `/marketplace upgrade`).
-
-Restart omp after installing or upgrading so it loads the extension module.
+`omp plugin link` symlinks the checkout into `~/.omp/plugins/node_modules`, so
+edits in `~/omp-pageup` are picked up on the next omp start. Restart omp after
+linking or changing the plugin.
 
 ### Manual
 
-Copy `transcript-pager.ts` into `~/.omp/agent/extensions/` and restart omp. No dependencies to install — all imports resolve against the running omp host.
+Copy `transcript-pager.ts` into `~/.omp/agent/extensions/` and restart omp.
+This is a one-off copy that `omp plugin link` does not track; recopy it after
+edits. The linked install above is preferred for maintenance.
 
 ## Requirements
 
-- omp ≥ 18.3 (tested on 18.3.1).
-- omp-specific: imports `@oh-my-pi/*` host modules, so it does not run on upstream pi or Claude Code (the marketplace catalog format is Claude-compatible, the code is not).
+- omp ≥ 19.2 (tested on 19.2.1).
+- omp-specific: imports `@oh-my-pi/*` host modules, so it does not run on
+  upstream pi or Claude Code (the marketplace catalog format is
+  Claude-compatible, the code is not).
 
 ## Notes
 
-- The paging keys are only claimed when the editor is empty and no dialog / menu / overlay is open, so autocomplete, select lists, and dialogs keep their own `PageUp`/`PageDown` semantics.
+- The trigger runs in the composer's key handler, only while the composer has focus and the draft is empty. Selectors, dialogs, autocomplete, and multi-line editor paging keep their own `PageUp`/`PageDown` semantics.
 - In terminals whose native scrollback eats PgUp/PgDn (iTerm2, Terminal.app), try `Ctrl+↑` / `Ctrl+↓` instead.
 - Nothing is written to the transcript while browsing; closing restores focus to the editor exactly as you left it.
 

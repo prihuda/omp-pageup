@@ -1,7 +1,7 @@
 {
   "name": "omp-pageup",
-  "version": "1.0.0",
-  "description": "PageUp/PageDown transcript paging for omp's inline TUI, with live streaming view",
+  "version": "1.1.0",
+  "description": "PageUp/PageDown transcript paging for omp 19.2's inline TUI, with live streaming view",
   "type": "module",
   "repository": {
     "type": "git",
