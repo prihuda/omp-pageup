@@ -4,8 +4,10 @@
  * Fork of davidxifeng/omp-pageup, ported to the omp 19.2 reactive extension
  * API. The original plugin imported legacy pi-tui components
  * (`components/text`, `components/markdown`, `chat/transcript-browser`) that
- * omp 19.2 no longer bundles. This version renders a plain rows view through
+ * omp 19.2 no longer bundles. This version renders rows through
  * `ctx.ui.custom`, so it only depends on surfaces that omp 19.2 does bundle.
+ * Message bodies use omp's own markdown renderer; hidden reasoning and tool
+ * output stay collapsed until ctrl+o.
  *
  * Pressing PageUp/PageDown (or Ctrl+Up/Ctrl+Down) while the composer is focused
  * and the draft is empty opens a fullscreen pager over the current session
@@ -17,11 +19,13 @@
  *   Up/Down                          scroll one line
  *   Shift+Up/Shift+Down              scroll 5 lines
  *   g / G                            top / bottom (bottom follows new output)
- *   ctrl+o                           show/hide tool-call arguments
+ *   ctrl+o                           show/hide hidden reasoning and tool details
  *   mouse wheel                      scroll
  *   Esc / ctrl+c                     close, return to the editor
  */
 import { decodeKey } from "@oh-my-pi/pi-tui/driver/input/keys";
+import { renderMarkdown } from "@oh-my-pi/pi-tui/text/markdown/index";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { wrap } from "@oh-my-pi/pi-tui/text/width";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
@@ -44,8 +48,7 @@ interface EntryLike {
 	message?: MessageLike;
 }
 
-interface PagerTheme {
-	fg(color: string, text: string): string;
+interface PagerTheme extends Theme {
 	bold(text: string): string;
 }
 
@@ -68,8 +71,6 @@ const OPEN_KEYS: Record<string, true> = {
 	"ctrl+up": true,
 	"ctrl+down": true,
 };
-/** Transcript tail poll interval while the viewer is open. */
-const POLL_MS = 400;
 
 function keyEvent(data: string) {
 	return decodeKey(data, { kitty: false, backspaceIsCtrl: false });
@@ -80,9 +81,19 @@ function isMessageEntry(entry: unknown): entry is EntryLike & { message: Message
 	return value?.type === "message" && value.message !== undefined;
 }
 
-function transcriptMessages(ctx: ExtensionContext): MessageLike[] {
+interface TranscriptMessage {
+	id: string;
+	message: MessageLike;
+}
+
+function transcriptMessages(ctx: ExtensionContext): TranscriptMessage[] {
 	const branch = ctx.sessionManager.getBranch() as unknown[];
-	return branch.filter(isMessageEntry).map(entry => entry.message);
+	const messages: TranscriptMessage[] = [];
+	branch.forEach((entry, index) => {
+		if (!isMessageEntry(entry)) return;
+		messages.push({ id: String(entry.id ?? index), message: entry.message });
+	});
+	return messages;
 }
 
 function safeString(value: unknown): string {
@@ -95,6 +106,11 @@ function safeString(value: unknown): string {
 	}
 }
 
+/**
+ * The visual transcript deliberately omits hidden reasoning by default and
+ * collapses tool results to their label; Ctrl+O reveals both. Keeping those
+ * out of the first render is also what makes a long session page instantly.
+ */
 function contentText(content: unknown, expanded: boolean): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) {
@@ -117,27 +133,35 @@ function contentText(content: unknown, expanded: boolean): string {
 				if (typeof value.text === "string") parts.push(value.text);
 				break;
 			case "thinking":
-				if (typeof value.thinking === "string") parts.push(`[thinking] ${value.thinking}`);
+				if (expanded && typeof value.thinking === "string" && value.thinking !== "") {
+					parts.push(`> ${value.thinking.replace(/\n/g, "\n> ")}`);
+				}
 				break;
 			case "image":
-				parts.push("[image]");
+				parts.push("*[image]*");
 				break;
 			case "toolCall": {
 				const name = typeof value.name === "string" ? value.name : "tool";
-				parts.push(expanded ? `[tool] ${name} ${safeString(value.arguments)}` : `[tool] ${name}`);
+				if (!expanded) {
+					parts.push(`**Tool call · ${name}**`);
+				} else {
+					parts.push(`**Tool call · ${name}**\n\n\`\`\`json\n${safeString(value.arguments)}\n\`\`\``);
+				}
 				break;
 			}
-			case "toolResult": {
-				const text = contentText(value.content, expanded);
-				parts.push(expanded ? `[result] ${text}` : text || "[result]");
+			case "toolResult":
+				// The label names the tool; the result is only useful when expanded.
+				if (expanded) {
+					const text = contentText(value.content, true);
+					if (text !== "") parts.push(`**Tool result**\n\n${text}`);
+				}
 				break;
-			}
 			default:
 				if (typeof value.text === "string") parts.push(value.text);
 				break;
 		}
 	}
-	return parts.filter(part => part !== "").join("\n");
+	return parts.filter(part => part !== "").join("\n\n");
 }
 
 function labelFor(message: MessageLike): { label: string; color: string } {
@@ -160,17 +184,27 @@ function labelFor(message: MessageLike): { label: string; color: string } {
 	}
 }
 
+interface CachedMessage {
+	message: MessageLike;
+	width: number;
+	expanded: boolean;
+	stream: boolean;
+	lines: readonly string[];
+}
+
 class Pager implements RowsView {
 	readonly #ui: PagerUi;
 	readonly #ctx: ExtensionContext;
 	readonly #theme: PagerTheme;
 	readonly #done: () => void;
 	readonly #getLive: () => PartialAssistantMessage | undefined;
-	readonly #timer: NodeJS.Timeout;
+	readonly #cache = new Map<string, CachedMessage>();
 	#offset = 0;
 	#follow = true;
 	#expanded = false;
 	#lastWidth = 80;
+	#messageCount = 0;
+	#streaming = false;
 	#disposed = false;
 
 	constructor(params: {
@@ -185,9 +219,10 @@ class Pager implements RowsView {
 		this.#theme = params.theme;
 		this.#done = params.done;
 		this.#getLive = params.getLive;
-		this.#timer = setInterval(() => {
-			if (!this.#disposed) this.#ui.requestRender();
-		}, POLL_MS);
+	}
+
+	requestRender(): void {
+		if (!this.#disposed) this.#ui.requestRender();
 	}
 
 	#bodyHeight(): number {
@@ -199,26 +234,62 @@ class Pager implements RowsView {
 		return Math.max(0, this.#content(this.#lastWidth).length - this.#bodyHeight());
 	}
 
-	#renderMessage(message: MessageLike, width: number): string[] {
+	#renderMessage(message: MessageLike, width: number, stream: boolean): string[] {
 		const { label, color } = labelFor(message);
-		const body = contentText(message.content, this.#expanded);
+		const body =
+			message.role === "toolResult" && !this.#expanded
+				? ""
+				: contentText(message.content, this.#expanded);
 		const lines = [this.#theme.bold(this.#theme.fg(color, label))];
-		if (body !== "") {
-			for (const line of wrap(body, width)) lines.push(`  ${line}`);
+		if (body.trim() !== "") {
+			const inner = Math.max(1, width - 2);
+			let rows: string[];
+			try {
+				rows = renderMarkdown(body, inner, { theme: this.#theme, stream });
+			} catch {
+				rows = wrap(body, inner);
+			}
+			for (const line of rows) lines.push(`  ${line}`);
 		}
 		lines.push("");
+		return lines;
+	}
+
+	#renderCached(id: string, message: MessageLike, width: number, stream: boolean): readonly string[] {
+		const cached = this.#cache.get(id);
+		if (
+			cached &&
+			cached.message === message &&
+			cached.width === width &&
+			cached.expanded === this.#expanded &&
+			cached.stream === stream
+		) {
+			return cached.lines;
+		}
+		const lines = this.#renderMessage(message, width, stream);
+		this.#cache.set(id, { message, width, expanded: this.#expanded, stream, lines });
 		return lines;
 	}
 
 	#content(width: number): string[] {
 		this.#lastWidth = Math.max(1, width);
 		const lines: string[] = [];
-		for (const message of transcriptMessages(this.#ctx)) {
-			lines.push(...this.#renderMessage(message, this.#lastWidth));
+		const seen = new Set<string>();
+		const messages = transcriptMessages(this.#ctx);
+		this.#messageCount = messages.length;
+		for (const entry of messages) {
+			seen.add(entry.id);
+			lines.push(...this.#renderCached(entry.id, entry.message, this.#lastWidth, false));
 		}
 		const live = this.#getLive();
-		if (live && !this.#ctx.isIdle()) {
-			lines.push(...this.#renderMessage(live as MessageLike, this.#lastWidth));
+		this.#streaming = live !== undefined && !this.#ctx.isIdle();
+		if (live && this.#streaming) {
+			const liveId = `live:${live.id ?? "current"}`;
+			seen.add(liveId);
+			lines.push(...this.#renderCached(liveId, live as MessageLike, this.#lastWidth, true));
+		}
+		for (const key of this.#cache.keys()) {
+			if (!seen.has(key)) this.#cache.delete(key);
 		}
 		if (lines.length === 0) lines.push(this.#theme.fg("dim", "No messages yet."));
 		return lines;
@@ -234,19 +305,17 @@ class Pager implements RowsView {
 		if (this.#offset < 0) this.#offset = 0;
 		const body = content.slice(this.#offset, this.#offset + bodyHeight);
 		while (body.length < bodyHeight) body.push("");
-		const live = this.#getLive();
-		const streaming = live !== undefined && !this.#ctx.isIdle();
 		const header = wrap(
 			`${this.#theme.bold(this.#theme.fg("accent", "Session Transcript"))} ${this.#theme.fg(
 				"dim",
-				`· ${content.length === 0 ? 0 : transcriptMessages(this.#ctx).length} messages${streaming ? " · streaming" : ""}`,
+				`· ${this.#messageCount} messages${this.#streaming ? " · streaming" : ""}`,
 			)}`,
 			columns,
 		)[0] ?? "";
 		const footer = wrap(
 			this.#theme.fg(
 				"dim",
-				"PgUp/PgDn:page  ↑/↓:line  g/G:top/bottom  ctrl+o:tools  wheel:scroll  Esc:close",
+				"PgUp/PgDn:page  ↑/↓:line  g/G:top/bottom  ctrl+o:details  wheel:scroll  Esc:close",
 			),
 			columns,
 		)[0] ?? "";
@@ -329,7 +398,7 @@ class Pager implements RowsView {
 
 	dispose(): void {
 		this.#disposed = true;
-		clearInterval(this.#timer);
+		this.#cache.clear();
 	}
 }
 
@@ -337,6 +406,7 @@ export default function (pi: ExtensionAPI) {
 	let ctx: ExtensionContext | undefined;
 	let viewerOpen = false;
 	let closeViewer: (() => void) | undefined;
+	let activePager: Pager | undefined;
 	let unsubInput: (() => void) | undefined;
 	let sessionEpoch = 0;
 	let viewerId = 0;
@@ -355,6 +425,7 @@ export default function (pi: ExtensionAPI) {
 			if (settled) return;
 			settled = true;
 			closeViewer = undefined;
+			activePager = undefined;
 			done();
 		};
 		let done: () => void = () => {};
@@ -364,19 +435,22 @@ export default function (pi: ExtensionAPI) {
 				(ui, theme, _keybindings, finish) => {
 					done = () => finish(undefined);
 					closeViewer = close;
-					return new Pager({
+					const pager = new Pager({
 						ui,
 						ctx: activeCtx,
 						theme,
 						done: close,
 						getLive: () => liveAssistant,
 					});
+					activePager = pager;
+					return pager;
 				},
 				{ overlay: true, fullscreen: true },
 			);
 		} catch (error: unknown) {
 			viewerOpen = false;
 			closeViewer = undefined;
+			activePager = undefined;
 			const message = error instanceof Error ? error.message : String(error);
 			try {
 				activeCtx.ui.notify(`transcript-pager: ${message}`, "error");
@@ -399,6 +473,7 @@ export default function (pi: ExtensionAPI) {
 				if (activeViewerId !== viewerId) return;
 				viewerOpen = false;
 				closeViewer = undefined;
+				activePager = undefined;
 			});
 	}
 
@@ -431,12 +506,18 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("message_start", event => {
 		const message = (event as { message?: PartialAssistantMessage }).message;
-		if (message?.role === "assistant") liveAssistant = message;
+		if (message?.role === "assistant") {
+			liveAssistant = message;
+			activePager?.requestRender();
+		}
 	});
 
 	pi.on("message_update", event => {
 		const message = (event as { message?: PartialAssistantMessage }).message;
-		if (message?.role === "assistant") liveAssistant = message;
+		if (message?.role === "assistant") {
+			liveAssistant = message;
+			activePager?.requestRender();
+		}
 	});
 
 	pi.on("message_end", event => {
@@ -447,6 +528,11 @@ export default function (pi: ExtensionAPI) {
 		if (!ended?.id || !liveAssistant.id || ended.id === liveAssistant.id) {
 			liveAssistant = undefined;
 		}
+		activePager?.requestRender();
+		// The session branch can be appended just after message_end; one late
+		// refresh picks up the settled message without a polling loop.
+		const pager = activePager;
+		if (pager) setTimeout(() => pager.requestRender(), 100);
 	});
 
 	pi.on("session_start", (_event, sessionCtx) => {

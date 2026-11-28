@@ -13,7 +13,7 @@ omp's inline TUI prints the transcript to the terminal's native scrollback, so o
 | In browser | `PgUp` / `PgDn`, `Ctrl+↑/↓` | Page up / down |
 | In browser | `↑` / `↓`, `Shift+↑/↓` | Scroll 1 / 5 lines |
 | In browser | `g` / `G` | Jump to top / bottom (bottom follows new output) |
-| In browser | `ctrl+o` | Toggle tool-call arguments |
+| In browser | `ctrl+o` | Toggle hidden reasoning and tool details |
 | In browser | mouse wheel | Scroll |
 | In browser | `Esc` / `ctrl+c` | Close and return to the editor |
 | Anywhere | `/transcript` | Open the browser via slash command |
@@ -54,6 +54,8 @@ edits. The linked install above is preferred for maintenance.
 ## Notes
 
 - The trigger runs in the composer's key handler, only while the composer has focus and the draft is empty. Selectors, dialogs, autocomplete, and multi-line editor paging keep their own `PageUp`/`PageDown` semantics.
+- Hidden reasoning and tool output are collapsed by default; `ctrl+o` expands them.
+- OMP 19.2 does not expose terminal scrollback to extensions, so this opens a full-screen reader rather than moving the inline transcript itself.
 - In terminals whose native scrollback eats PgUp/PgDn (iTerm2, Terminal.app), try `Ctrl+↑` / `Ctrl+↓` instead.
 - Nothing is written to the transcript while browsing; closing restores focus to the editor exactly as you left it.
 
