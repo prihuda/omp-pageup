@@ -506,31 +506,30 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("message_start", event => {
 		const message = (event as { message?: PartialAssistantMessage }).message;
-		if (message?.role === "assistant") {
-			liveAssistant = message;
-			activePager?.requestRender();
-		}
+		if (message?.role === "assistant") liveAssistant = message;
+		activePager?.requestRender();
 	});
 
 	pi.on("message_update", event => {
 		const message = (event as { message?: PartialAssistantMessage }).message;
-		if (message?.role === "assistant") {
-			liveAssistant = message;
-			activePager?.requestRender();
-		}
+		if (message?.role === "assistant") liveAssistant = message;
+		activePager?.requestRender();
 	});
 
 	pi.on("message_end", event => {
 		const ended = (event as { message?: PartialAssistantMessage }).message;
-		if (!liveAssistant) return;
-		// Clear only the matching stream; interleaved subagent turns must not
-		// drop an unrelated live block. A missing id clears conservatively.
-		if (!ended?.id || !liveAssistant.id || ended.id === liveAssistant.id) {
-			liveAssistant = undefined;
+		if (liveAssistant) {
+			// Clear only the matching stream; interleaved subagent turns must not
+			// drop an unrelated live block. A missing id clears conservatively.
+			if (!ended?.id || !liveAssistant.id || ended.id === liveAssistant.id) {
+				liveAssistant = undefined;
+			}
 		}
+		// Refresh for every message kind, including user and tool-result
+		// messages that never set liveAssistant. The session branch can be
+		// appended just after message_end; one late refresh picks up the
+		// settled message without a polling loop.
 		activePager?.requestRender();
-		// The session branch can be appended just after message_end; one late
-		// refresh picks up the settled message without a polling loop.
 		const pager = activePager;
 		if (pager) setTimeout(() => pager.requestRender(), 100);
 	});
